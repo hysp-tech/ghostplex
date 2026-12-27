@@ -46,25 +46,28 @@ type turn struct {
 }
 
 type conversation struct {
-	Resources            *resourceView `json:",omitempty"`
-	PendingResource      *resourceOp   `json:",omitempty"`
-	resourceInstruction  string
-	instructions, memory string
-	PendingMCP           string `json:",omitempty"`
-	mcp                  []gatewayTool
-	PythonAvailable      bool
-	Tools                toolPolicy
-	DefaultTools         toolPolicy
-	DebugTurns           []int64
-	Panel                *artifactPanel `json:",omitempty"`
-	Turns                []turn         // chronological, newest page by default
-	Paths                map[string]string
-	Models               map[string]string
-	Profiles             map[string]harnessProfile `json:",omitempty"`
-	Harnesses            map[string]harnessSpec    `json:",omitempty"`
-	Pin                  string
-	More, Omitted        bool
-	Included             int
+	TrustMode, FullClient string
+	TrustVersion          int64
+	Resources             *resourceView `json:",omitempty"`
+	CanContinueResult     bool          `json:",omitempty"`
+	PendingResource       *resourceOp   `json:",omitempty"`
+	resourceInstruction   string
+	instructions, memory  string
+	PendingMCP            string `json:",omitempty"`
+	mcp                   []gatewayTool
+	PythonAvailable       bool
+	Tools                 toolPolicy
+	DefaultTools          toolPolicy
+	DebugTurns            []int64
+	Panel                 *artifactPanel `json:",omitempty"`
+	Turns                 []turn         // chronological, newest page by default
+	Paths                 map[string]string
+	Models                map[string]string
+	Profiles              map[string]harnessProfile `json:",omitempty"`
+	Harnesses             map[string]harnessSpec    `json:",omitempty"`
+	Pin                   string
+	More, Omitted         bool
+	Included              int
 }
 
 func (c *conversation) latest() turn {
@@ -153,6 +156,22 @@ func (s *session) conversation(ctx context.Context, thread string, before int64)
 				return nil, err
 			}
 			c.Resources = v
+			t, e := s.trust(ctx)
+			if e != nil {
+				return nil, e
+			}
+			c.TrustVersion = t.Version
+			c.TrustMode = t.mode(thread)
+			if c.TrustMode == "full" {
+				for _, g := range t.Rules {
+					if g.Tool == "full" && g.Thread == thread && g.Epoch == v.Epoch && g.Remaining > 0 && time.Now().Before(g.Expires) {
+						c.FullClient = g.Client
+					}
+				}
+				if c.FullClient == "" {
+					c.TrustMode = "ask"
+				}
+			}
 		}
 		c.PythonAvailable = pythonPath() != ""
 		c.DebugTurns = s.debug.turns(thread)
@@ -237,6 +256,9 @@ func (s *session) conversation(ctx context.Context, thread string, before int64)
 	}
 	if err := c.loadResourceCalls(ctx, db, thread); err != nil {
 		return nil, err
+	}
+	if chain := s.pauses.get(c.latest().ID); before == 0 && chain != nil && c.Resources != nil {
+		c.CanContinueResult = chain.canDeliver(c, request{Thread: thread, ResourceEpoch: c.Resources.Epoch})
 	}
 	c.Included = len(c.history())
 	c.Omitted = c.More || c.Included < len(c.Turns)
@@ -327,14 +349,22 @@ func (s *session) sendChat(ctx context.Context, r request, resume *resourceChain
 		if c.Resources.Epoch != r.ResourceEpoch {
 			return "", errResources
 		}
-		if resume != nil {
-			// Account disconnects can invalidate a resource without changing
-			// the workspace epoch. Recheck every result in the frozen prompt.
-			for read := range resume.seen {
-				if !c.Resources.allowed(read, r.Client) {
-					return "", errResources
-				}
+		c.Resources = c.Resources.withReferences(*r.Text)
+		if resume != nil && !resume.stillAllowed(c.Resources) {
+			return "", errResources
+		}
+		trust, e := s.trust(ctx)
+		if e != nil {
+			return "", e
+		}
+		if r.Tools.Web && trust.Policy.blocked("web") {
+			return "", errors.New("Web search is blocked by this workspace. Turn off live web in Tools.")
+		}
+		if resume == nil {
+			if r.Trust.Version != trust.Version {
+				return "", errTrust
 			}
+			r.trustVersion = trust.Version
 		}
 		c.resourceInstruction = resourceInstructions(c.Resources, r, tree)
 		if r.WorkspaceVersion != w.Version {
@@ -368,7 +398,7 @@ func (s *session) sendChat(ctx context.Context, r request, resume *resourceChain
 		chain = &resourceChain{route: r, prompt: prompt}
 		chain.route.Base = id
 	} else {
-		db, err = s.resumeRead(ctx, r, resume.pending)
+		db, err = s.resumeResource(ctx, r, resume.pending)
 	}
 	if err != nil {
 		lock.Close()
@@ -401,10 +431,23 @@ func (s *session) sendChat(ctx context.Context, r request, resume *resourceChain
 		}
 		if resume != nil {
 			p := chain.pending
-			recordActivity(db, id, toolEvent{Kind: "resource:Reviewed read · " + p.Tool + " · " + c.Resources.lookup(p.ID).Name})
+			kind := "read"
+			if p.write() {
+				kind = "write"
+			}
+			recordActivity(db, id, toolEvent{Kind: "resource:Reviewed " + kind + " · " + p.Tool + " · " + c.Resources.lookup(p.ID).Name})
 			chain.pending = resourceOp{}
 		}
 		answer, err := worker.runWithResources(ctx, chain, c.Resources, tree, func(input string) (string, error) {
+			if r.Tools.Web {
+				audit, e := worker.humanGate(ctx, trustEvent{Thread: r.Thread, Client: r.Client, Turn: id, Tool: "web", By: "You · Research mode"})
+				if e != nil {
+					return "", e
+				}
+				answer, e := a.run(ctx, path, tree.Folder, input)
+				audit.complete(e)
+				return answer, e
+			}
 			if tree.ID != "" {
 				if err := worker.checkTree(ctx, tree); err != nil {
 					return "", err
@@ -436,7 +479,7 @@ func (s *session) sendChat(ctx context.Context, r request, resume *resourceChain
 			pauses.drop(id)
 			status.State, status.Message = "failed", "Could not save Mira’s reply."
 		} else if status.State == "completed" && c.Resources != nil && c.Resources.Policy == "auto" {
-			worker.autoResource(context.Background(), r.Thread, r.ResourceEpoch, r.Client, answer, id)
+			worker.autoResource(context.Background(), r, answer, id, chain.automated)
 		}
 	})
 	return "", nil
@@ -463,7 +506,7 @@ func (s *session) beginChat(ctx context.Context, r request) (*sql.DB, int64, err
 	if err == nil {
 		err = tx.QueryRowContext(ctx, `INSERT INTO turns(id,thread,harness,model,pin,question,started) VALUES((SELECT 1+max(coalesce(max(id),0),(SELECT floor FROM chat_ids)) FROM turns),?,?,?,?,?,?) RETURNING id`, r.Thread, r.Client, r.Model, r.Pin, *r.Text, time.Now().UTC().Format(time.RFC3339)).Scan(&id)
 	}
-	if err == nil && r.ResourceEpoch != "" {
+	if err == nil && (r.ResourceEpoch != "" || s.registry != nil && strings.Contains(*r.Text, "https://github.com/")) {
 		_, err = tx.ExecContext(ctx, `INSERT INTO resource_calls(turn_id,scope) VALUES(?,?)`, id, r.ResourceEpoch)
 	}
 	if err == nil && r.Tools.MCP != "" {

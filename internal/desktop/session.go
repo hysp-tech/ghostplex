@@ -47,7 +47,9 @@ type session struct {
 }
 
 type request struct {
-	Answer                        bool // Explicitly send this reviewed read back to the original chat.
+	Trust                         trustEdit
+	trustVersion                  int64
+	Answer                        bool // Explicitly send this reviewed result back to the original chat.
 	budgeted                      bool // From the saved harness profile, never from the renderer.
 	Resource                      resource
 	ResourceEpoch, Worktree       string
@@ -309,6 +311,8 @@ func (s *session) handle(ctx context.Context, r request) (any, error) {
 		return nil, workspaceChanged
 	}
 	switch r.Action {
+	case "trustCenter", "trustGlobal", "trustMode", "trustGrant", "trustPreview", "trustPause", "trustPolicy", "trustRevoke":
+		return s.trustAction(ctx, r)
 	case "resourceRun":
 		out, err := s.resourceAction(ctx, r)
 		if err != nil {
@@ -320,7 +324,7 @@ func (s *session) handle(ctx context.Context, r request) (any, error) {
 		if chain := result.resume; chain != nil {
 			result.resume = nil
 			if _, err := s.sendChat(ctx, chain.route, chain); err != nil {
-				result.Notice = "Read completed locally, but the result was not sent. " + err.Error()
+				result.Notice = "Operation completed, but the result was not sent. " + err.Error()
 			} else {
 				result.Continuing, result.Output = true, ""
 			}
@@ -359,7 +363,7 @@ func (s *session) handle(ctx context.Context, r request) (any, error) {
 		return s.snapshot(ctx, r)
 	case "startCatalog", "readCatalog", "cancelCatalog":
 		return s.catalogRequest(r)
-	case "reviewMCP", "startMCP", "readMCP", "cancelMCP":
+	case "reviewMCP", "denyMCP", "startMCP", "readMCP", "cancelMCP":
 		return s.gatewayRequest(ctx, r)
 	case "startPython", "readPython", "cancelPython":
 		return s.pythonRequest(ctx, r)
@@ -440,7 +444,13 @@ func (s *session) handle(ctx context.Context, r request) (any, error) {
 			return nil, err
 		}
 		defer store.Close()
-		return nil, store.CreateWorkflow(ctx, r.Plan)
+		ticket, err := s.humanGate(ctx, trustEvent{Thread: r.Plan.Name, Client: "user", Tool: "workflow", By: "You"})
+		if err != nil {
+			return nil, err
+		}
+		err = store.CreateWorkflow(ctx, r.Plan)
+		ticket.complete(err)
+		return nil, err
 	case "assign":
 		return s.assign(ctx, r)
 	case "inspect":
@@ -482,7 +492,23 @@ func (s *session) handle(ctx context.Context, r request) (any, error) {
 			return nil, err
 		}
 		defer store.Close()
+		tool := "discard"
+		if approved != nil {
+			tool = "publish"
+			if v.Draft.Kind == "handoff" {
+				tool = "handoff"
+			}
+		}
+		ticket, err := s.humanGate(ctx, trustEvent{Thread: v.Draft.Thread, Client: v.Draft.Agent, Name: v.Draft.To, Tool: tool, By: "You"})
+		if err != nil {
+			return nil, err
+		}
 		e, err := store.Resolve(ctx, v.Draft, approved)
+		if err != nil || approved == nil {
+			ticket.complete(err)
+		} else {
+			ticket.finish("Published", fmt.Sprintf("r%d", e.Rev))
+		}
 		if err != nil {
 			return nil, err
 		}

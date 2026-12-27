@@ -152,6 +152,7 @@ func reviewableDepth(v any, depth int) bool {
 
 type gatewayReview struct {
 	Token, Tool, Arguments string
+	Blocked                bool
 	Server                 serverConfig
 	thread, selection      string
 	turn                   int64
@@ -220,14 +221,20 @@ func (s *session) gatewayRequest(ctx context.Context, r request) (any, error) {
 		return nil, errProposal
 	}
 	review := gatewayReview{Token: r.Token, Tool: p.Tool, Arguments: string(args), Server: selected.server.serverConfig, thread: r.Thread, selection: c.Tools.MCP, turn: r.ID}
+	tool := "mcp:" + selected.server.ID + ":" + p.Tool
 	if r.Action == "reviewMCP" {
+		t, e := s.trust(ctx)
+		if e != nil {
+			return nil, e
+		}
+		review.Blocked = t.Policy.blocked(tool)
 		review.Token = rand.Text()
 		s.gatewayReview = &review
 		return review, nil
 	}
 	prev := s.gatewayReview
 	s.gatewayReview = nil
-	if r.Action != "startMCP" || prev == nil || prev.Token != r.Token || prev.thread != r.Thread || prev.turn != r.ID || prev.selection != c.Tools.MCP || prev.Tool != p.Tool || prev.Arguments != review.Arguments || !prev.Server.same(review.Server) {
+	if (r.Action != "startMCP" && r.Action != "denyMCP") || prev == nil || prev.Token != r.Token || prev.thread != r.Thread || prev.turn != r.ID || prev.selection != c.Tools.MCP || prev.Tool != p.Tool || prev.Arguments != review.Arguments || !prev.Server.same(review.Server) {
 		return nil, errProposal
 	}
 	// Claim once across windows, even if the server later times out or the
@@ -236,14 +243,30 @@ func (s *session) gatewayRequest(ctx context.Context, r request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	claim, err := db.ExecContext(ctx, `UPDATE chat_mcp SET used=1 WHERE turn_id=? AND used=0 AND selection=? AND selection=(SELECT mcp FROM chat_tools WHERE thread=?)`, r.ID, c.Tools.MCP, r.Thread)
+	e := trustEvent{Thread: r.Thread, Turn: r.ID, Client: c.latest().Harness, Tool: tool, Name: selected.server.Name, By: "You"}
+	if r.Action == "denyMCP" {
+		e.Tool = "deny"
+	}
+	ticket, err := s.humanGate(ctx, e)
 	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	claim, err := db.ExecContext(ctx, `UPDATE chat_mcp SET used=1 WHERE turn_id=? AND used=0 AND selection=? AND selection=(SELECT mcp FROM chat_tools WHERE thread=?)`, r.ID, c.Tools.MCP, r.Thread)
+	var affected int64
+	if err == nil {
+		affected, err = claim.RowsAffected()
+	}
+	if err != nil || affected != 1 {
+		ticket.finish("Stale proposal", "")
 		db.Close()
 		return nil, errProposal
 	}
-	if n, _ := claim.RowsAffected(); n != 1 {
+	if r.Action == "denyMCP" {
+		recordActivity(db, r.ID, toolEvent{Kind: "mcp-denied"})
 		db.Close()
-		return nil, errProposal
+		ticket.finish("Denied · "+tool, "")
+		return nil, nil
 	}
 	runCtx, cancel := context.WithTimeout(context.Background(), discoveryTimeout)
 	j := &gatewayJob{rand.Text(), r.Thread, cancel, make(chan gatewayResult, 1)}
@@ -271,6 +294,7 @@ func (s *session) gatewayRequest(ctx context.Context, r request) (any, error) {
 			}
 		}
 		result.MS = time.Since(start).Milliseconds()
+		ticket.finish(result.State, "")
 		recordActivity(db, r.ID, toolEvent{Kind: "mcp-" + result.State, MS: result.MS})
 		db.Close()
 		j.done <- result

@@ -186,7 +186,7 @@ func TestWorkspaceTransfer(t *testing.T) {
 	r := request{Scope: id, Action: "transferChat", Mode: "copy", Thread: "topic", NewThread: "clone", Destination: id, Base: two}
 	workspaceCall(t, s, r)
 	c, err := s.conversation(ctx, "clone", 0)
-	if err != nil || len(c.Resources.Selected) != 0 || len(c.Turns) != 2 || c.Tools.Web || c.Pin != "note" || c.Turns[0].ID <= two || c.latest().Revision.Turn != c.Turns[0].ID || c.Panel.Turn != c.latest().ID {
+	if err != nil || c.TrustMode != "ask" || len(c.Resources.Selected) != 0 || len(c.Turns) != 2 || c.Tools.Web || c.Pin != "note" || c.Turns[0].ID <= two || c.latest().Revision.Turn != c.Turns[0].ID || c.Panel.Turn != c.latest().ID {
 		t.Fatal(c, err)
 	}
 	// Preexisting turns in a destination can have overlapping IDs.

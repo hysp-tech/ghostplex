@@ -130,7 +130,7 @@ function initGateway(add,continuation) {
     if (dialog.open) return;
     $('mcpReview').replaceChildren();
     output.textContent = status.textContent = '';
-    run.onclick = use.onclick = close.onclick = $('mcpContinue').onchange = null;
+    $('mcpDeny').onclick = run.onclick = use.onclick = close.onclick = $('mcpContinue').onchange = null;
     $('chatInput').focus();
   };
   return async (v,t) => {
@@ -157,11 +157,22 @@ function initGateway(add,continuation) {
       el('p','envHint',(local ? 'This program runs with your Mac permissions, not in a sandbox. ' : '')+'This call may change data or incur charges. Only approve a trusted destination. Stopping cannot undo changes.'));
     status.textContent = output.textContent = '';
     use.hidden = output.hidden = true;
-    run.hidden = run.disabled = false;
+    run.hidden = false;
+    run.disabled = !!plan.Blocked;
+    if(plan.Blocked)status.textContent='Blocked by workspace Trust & Permissions.';
+    const deny=$('mcpDeny'); deny.hidden=false;
+    deny.onclick=async()=>{
+      if(busy)return;
+      busy=true;
+      try {await call('denyMCP',{...args,Token:plan.Token},v.WorkspaceID);dialog.close();await refresh(true);}
+      catch(e){status.textContent=e.message;}
+      finally{busy=false;}
+    };
     close.textContent = 'Cancel';
     close.onclick = () => dialog.close();
     run.onclick = async e => {
       if (busy || e.detail > 1) return;
+      deny.hidden=true;
       let auto = follow && automatic.checked;
       $('mcpContinueRow').hidden = true;
       busy = run.disabled = close.disabled = true;

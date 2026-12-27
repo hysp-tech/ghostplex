@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -11,6 +12,18 @@ import (
 	"testing"
 	"time"
 )
+
+func (s *session) automaticRead(ctx context.Context, r request, p resourceOp) (string, error) {
+	v, err := s.currentResources(ctx, r)
+	if err != nil || !v.canAutoRead(r, p) {
+		return "", errResources
+	}
+	t, err := s.trust(ctx)
+	if err != nil || t.decide(trustSubject{r.Thread, r.Client, r.Base, v, p}, true, time.Now()).Action != "allow" {
+		return "", errTrust
+	}
+	return s.readSelected(ctx, r, p)
+}
 
 func TestResourceDefaultsAndAutomaticReads(t *testing.T) {
 	s, _ := workspaceFixture(t)

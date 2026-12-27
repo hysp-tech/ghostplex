@@ -675,6 +675,10 @@ body:not(.chatting) :is(#studio,#studioDivider) { display:none }
 #mcpStatus { font-weight:600; margin:12px 0 }
 .mcpRequest { margin:12px 0; padding:14px; border-radius:12px; background:var(--paper); border:1px solid var(--line) }
 .mcpRequest code { white-space:normal }
+.prProposal { display:grid; gap:8px; border-left:3px solid var(--violet) }
+.prProposal code { margin-left:8px }
+.prProposal .row:last-child { border-top:1px solid var(--line); padding-top:10px; margin-top:3px }
+.prProposal small { flex:1 1 240px }
 .mcpHistory { margin-top:10px; font-size:13px }
 .mcpHistory summary { cursor:pointer; color:var(--muted) }
 .mcpHistory pre { margin-top:6px; white-space:pre-wrap; user-select:text }
@@ -755,6 +759,8 @@ body:not(.chatting) :is(#studio,#studioDivider) { display:none }
 .resourceChoices { max-height:200px; overflow:auto }
 #assignmentResources select { width:auto; margin-left:auto }
 #repoActions { flex-wrap:wrap; justify-content:flex-end }
+#repoActions label,#repoActions .note { flex-basis:100%; margin:0; font-size:12px; font-weight:400 }
+#repoActions input { flex:none; margin:0; accent-color:var(--violet) }
 #repoBody pre { max-height:none; white-space:pre-wrap; overflow-wrap:anywhere; margin:10px 0 }
 #resourceStatus { color:#a03d31 }
 .githubAccounts { margin-top:12px; padding:10px 14px; background:var(--paper); border-radius:10px }
@@ -786,3 +792,24 @@ body:not(.chatting) :is(#studio,#studioDivider) { display:none }
 .ghList { max-height:280px; overflow:auto }
 .ghList button { display:block; text-align:left; padding:7px 0; overflow-wrap:anywhere }
 #ghActions { flex-shrink:0 }
+
+/* Approval center and the small, opt-in rule editor in a one-time review. */
+#chatTrust { gap:5px; font-size:12px; color:var(--violet); background:var(--tint); border:0; padding:5px 9px }
+#chatTrust.elevated { color:#8d470b; background:#ffebca }
+#trustDialog { width:min(690px,92vw); height:min(730px,88vh) }
+#trustTabs { padding:0 22px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; gap:4px }
+#trustTabs button { border:0; color:var(--muted); padding:7px 11px }
+#trustTabs [aria-pressed=true],.trustModes [aria-pressed=true] { background:var(--tint); color:var(--violet); border-color:var(--violet) }
+.trustModes,.trustGrid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px }
+.trustModes button { padding:14px 8px; font-size:14px }
+.trustModes small,.trustCard small { display:block; margin-top:5px; font-weight:400 }
+.trustGrid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+.trustCard,.trustSummary { border-radius:11px; padding:13px 15px; margin:12px 0; border:1px solid var(--line); overflow-wrap:anywhere }
+.trustCard summary { font-weight:600; cursor:pointer; color:var(--violet) }
+.trustSummary { background:var(--paper); border:0 }
+.trustField { margin:10px 0; font-size:13px }
+.trustField :is(input,textarea,select) { width:100%; margin-top:5px; font-weight:400 }
+.trustChoice { margin:10px 0; font-weight:400; font-size:13px; align-items:flex-start; cursor:pointer }
+.trustChoice input { flex:none; width:auto; margin:3px 0 0; accent-color:var(--violet) }
+#trustBody .note { font-size:13px; margin:10px 0 16px }
+#trustWhere { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }

@@ -5,7 +5,7 @@ import WebKit
 
 func finish(_ error: String? = nil) -> Never {
     if let error { print("FAIL: \(error)"); exit(1) }
-    print("PASS: repository selection and review, workspace navigation and isolation, private reply artifacts, thread menu, harness profiles, model picker, debug reports, research timeline, Python review and MCP scopes, defaults, catalog, templates, imports and reviewed continuation")
+    print("PASS: trust modes and approval scopes, repository selection and review, workspace navigation and isolation, private reply artifacts, thread menu, harness profiles, model picker, debug reports, research timeline, Python review and MCP scopes, defaults, catalog, templates, imports and reviewed continuation")
     exit(0)
 }
 
@@ -387,7 +387,7 @@ let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1000, height: 800), config
 let menuTests = try String(contentsOfFile: "scripts/test-thread-menu.js", encoding: .utf8)
 let spaceTests = try String(contentsOfFile: "scripts/test-workspaces.js", encoding: .utf8)
 let profileTests = try String(contentsOfFile: "scripts/test-profiles.js", encoding: .utf8)
-let js = try [read("artifacts.js"), read("workspace.js"), read("catalog.js"), read("profiles.js"), read("gateway.js"), read("resources.js"), read("conversation.js"), read("thread-menu.js"), read("environments.js"), read("workspaces.js"), read("app.js").components(separatedBy: "\nrefresh();")[0], menuTests, profileTests, spaceTests, checks].joined(separator: "\n")
+let js = try [read("artifacts.js"), read("workspace.js"), read("catalog.js"), read("profiles.js"), read("gateway.js"), read("resources.js"), read("trust.js"), read("conversation.js"), read("thread-menu.js"), read("environments.js"), read("workspaces.js"), read("app.js").components(separatedBy: "\nrefresh();")[0], menuTests, profileTests, spaceTests, checks].joined(separator: "\n")
 let html = try read("index.html")
     .replacingOccurrences(of: "__NONCE__", with: "testnonce")
     .replacingOccurrences(of: "__CSS__", with: read("style.css"))

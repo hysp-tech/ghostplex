@@ -62,7 +62,7 @@ func (s *session) startRegistry(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL, settings TEXT NOT NULL, version INTEGER NOT NULL);`+resourceSchema); err != nil {
+	if _, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL, settings TEXT NOT NULL, version INTEGER NOT NULL);`+resourceSchema+trustSchema); err != nil {
 		db.Close()
 		return err
 	}
@@ -91,14 +91,30 @@ func (s *session) register(ctx context.Context, p project.Project, settings work
 	if err != nil {
 		return "", err
 	}
-	result, err := s.registry.ExecContext(ctx, `INSERT INTO workspaces VALUES(?,?,?,1) ON CONFLICT(id) DO NOTHING`, id, p.Root, string(raw))
+	tx, err := s.registry.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO workspaces VALUES(?,?,?,1) ON CONFLICT(id) DO NOTHING`, id, p.Root, string(raw))
 	if err != nil {
 		return "", err
 	}
 	if n, _ := result.RowsAffected(); n == 0 && !reopen {
 		return "", errors.New("that folder already has a workspace; open or restore it from the sidebar")
 	}
-	return id, nil
+	if n, _ := result.RowsAffected(); n == 1 {
+		t := defaultTrust()
+		err = tx.QueryRowContext(ctx, `SELECT data FROM trust_state WHERE workspace=''`).Scan(&t.Policy.Default)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		raw, _ := json.Marshal(t)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO trust_state VALUES(?,?)`, id, string(raw)); err != nil {
+			return "", err
+		}
+	}
+	return id, tx.Commit()
 }
 
 const workspaceQuery = `SELECT id,root,settings,version FROM workspaces`

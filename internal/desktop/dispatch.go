@@ -127,10 +127,16 @@ func (s *session) startRun(ctx context.Context, r request) error {
 		lock.Close()
 		return errors.New("run details changed; preview again")
 	}
+	ticket, err := s.humanGate(ctx, trustEvent{Thread: p.Thread, Client: p.Agent, Tool: "dispatch", By: "You"})
+	if err != nil {
+		lock.Close()
+		return err
+	}
 	proj := s.project
 	s.launch(runStatus{Agent: p.Agent, Thread: p.Thread, Rev: p.Rev, Stage: p.Stage}, lock, 5*time.Minute, func(ctx context.Context, status *runStatus) {
 		draft, err := p.execute(ctx, proj)
 		status.finish(ctx, err, "drafted")
+		ticket.finish(status.State, "")
 		status.DraftID = draft.ID
 	})
 	return nil

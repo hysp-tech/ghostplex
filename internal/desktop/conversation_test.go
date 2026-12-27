@@ -52,7 +52,7 @@ func chatRequest(t *testing.T, s *session, client, text string) request {
 	if version != 0 {
 		model = ""
 	}
-	return request{Action: "chatSend", Client: client, Thread: "main", Token: c.Paths[client], Text: &text, Base: c.latest().ID, Pin: c.Pin, Model: model, ProfileVersion: version}
+	return request{Action: "chatSend", Trust: trustEdit{Version: c.TrustVersion}, Client: client, Thread: "main", Token: c.Paths[client], Text: &text, Base: c.latest().ID, Pin: c.Pin, Model: model, ProfileVersion: version}
 }
 
 func waitChat(t *testing.T, s *session, want string) *conversation {

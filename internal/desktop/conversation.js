@@ -148,6 +148,7 @@ function initConversation() {
   }
   $('chatRepos').onclick = () => repos(current);
   $('chatMCP').onclick = () => tools(current,draft,false,true);
+  $('chatTrust').onclick = () => openTrust(current,draft.client);
   $('chatProfiles').onclick = () => profiles(current,draft.client);
   const profile = () => current.Conversation.Profiles?.[draft.client] || {};
   // Only unsent overrides belong to the draft. Unconfigured harnesses retain
@@ -333,18 +334,25 @@ function initConversation() {
         badge.title = 'Based on CLI events, not Mira’s answer. Check cited sources for accuracy.';
         body.append(badge);
       }
-      if (t.Activity?.length) body.append(toolTimeline(t));
+      if (t.Activity?.length) {
+        body.append(toolTimeline(t));
+        for(const {Kind} of t.Activity){
+          const receipt=/^resource:Draft PR #(\d+): (https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+\/pull\/\1)$/.exec(Kind);
+          if(!receipt)continue;
+          const row=el('div','row mcpRequest'),copy=button('Copy PR link',()=>copySource(copy,receipt[2]),'end');
+          row.append(el('strong','badge completed',`Draft PR #${receipt[1]} created`),el('small','',receipt[2]),copy);body.append(row);
+        }
+      }
       if (t.ID === latest(current)?.ID && current.Conversation.PendingResource) {
-        const p=current.Conversation.PendingResource, card=el('div','row mcpRequest');
-        const repo=current.Conversation.Resources.Items.find(x=>x.ID===p.id);
-        card.append(el('span','',resourceActions[p.tool] || p.tool),el('strong','',repo?.Name),button('Review…',()=>reviewResource(current,t,addResult,epoch=>{
+        body.append(resourceRequestCard(current.Conversation,()=>reviewResource(current,t,addResult,epoch=>{
           if(draft.resourceEpoch===current.Conversation.Resources.Epoch)draft.resourceEpoch=epoch;
-        }),'end primary'));
-        body.append(card,el('small','',p.reason));
+        })));
       } else if (t.ResourceOutcome) {
         const local=t.ResourceOutcome.startsWith('Completed · ');
         body.append(el('small','',resourceLabel(t.ResourceOutcome)));
-        if(local)body.append(el('p','note','This result stayed local. Mira didn’t receive it.'));
+        if(local && t.ID===latest(current)?.ID && current.Conversation.CanContinueResult){
+          body.append(el('p','note','Result kept local. Continue without repeating the operation.'),button('Review result…',()=>reviewResource(current,t,addResult,()=>{}),'primary'));
+        }else if(local)body.append(el('p','note','Result not sent to Mira. This reply can’t resume. Check the destination before repeating a write.'));
       } else if (t.State==='completed' && t.Answer.trimStart().startsWith('```ghostplex-resource')) {
         body.append(el('small','','This repository request is no longer active. Ask again to check the current selection.'));
       } else if (t.ID === latest(current)?.ID && current.Conversation.PendingMCP) {
@@ -424,7 +432,8 @@ function initConversation() {
     const trees=items.filter(x=>x.Kind==='worktree' && x.OwnerThread===current.Thread && active.some(h=>h.ID===x.ID));
     const supported=['codex','claude'].includes(client) && !web;
     if(!supported || !trees.some(x=>x.ID===draft.tree))draft.tree='';
-    const key=JSON.stringify([current.WorkspaceID,current.Thread,resources?.Epoch,hints,client,web,budgeted,busy,draft.tree]);
+    const rules=(current.Conversation.TrustMode || 'rules')==='rules';
+    const key=JSON.stringify([current.WorkspaceID,current.Thread,resources?.Epoch,hints,client,web,budgeted,busy,draft.tree,rules]);
     if(key===displayedRepos)return hints.length;
     displayedRepos=key;
     buttonRepos.hidden=!resources;
@@ -435,8 +444,8 @@ function initConversation() {
     if(!hints.length && items.length)choose('Mira sees no resources · Choose repos…','link');
     if(hints.length)box.append(el('small','','Mira sees'));
     for(const x of hints){
-      const auto=!web && !budgeted && (x.AutoRead || x.ID===draft.tree);
-      const mode=!selected[x.ID]?'discoverable':auto?'auto reads':x.AutoRead?'auto paused':'review';
+      const auto=rules && !web && !budgeted && (x.AutoRead || x.ID===draft.tree);
+      const mode=!selected[x.ID]?'discoverable':auto?'auto reads':x.AutoRead?'auto paused':'selected';
       const chip=choose((selected[x.ID]==='pin'?'★ ':'')+x.Name+' · '+mode,auto?'badge automatic':'badge');
       chip.title=[x.Kind,x.Branch,accessNames[x.Permission],mode].filter(Boolean).join(' · ');
     }
@@ -447,7 +456,7 @@ function initConversation() {
     tree.hidden=!supported;tree.disabled=busy;
     tree.replaceChildren(new Option('Temporary directory',''),...trees.map(x=>new Option('Run in '+x.Branch,x.ID)));
     tree.value=draft.tree||'';
-    $('treeNotice').textContent=!supported ? 'Worktree via GhostPlex only. For a worktree directory, use Codex or Claude with live web off.' : draft.tree ? (budgeted ? 'This reply: trusted task directory. Claude budget set · review reads.' : 'This reply: trusted task directory. Automatic reads can send files to the provider in up to 3 extra calls. Writes require review.') : 'Optional worktree run for one reply.';
+    $('treeNotice').textContent=!supported ? 'Worktree via GhostPlex only. For a worktree directory, use Codex or Claude with live web off.' : draft.tree ? (budgeted ? 'This reply: trusted task directory. Claude budget set · review reads.' : 'This reply: trusted task directory. Permissions apply. Automatic reads can send files to the provider in up to 3 extra calls.') : 'Optional worktree run for one reply.';
     return hints.length;
   }
   $('taskTree').onchange=()=>{
@@ -496,6 +505,9 @@ function initConversation() {
     const toolsButton = $('chatTools');
     $('chatPreview').disabled = running || sending || unsupported || missingPython || !sameTools(draft.tools,policy);
     $('chatRepos').disabled = running || sending;
+    const mode = c.TrustMode === 'full' && c.FullClient !== client ? 'ask' : c.TrustMode;
+    $('chatTrust').querySelector('span').textContent = trustModes[mode] || 'Permissions';
+    $('chatTrust').classList.toggle('elevated',mode==='full');
     toolsButton.disabled = $('chatMCP').disabled = sending;
     $('chatMCP').textContent = 'MCP ' + (policy.MCP ? policy.MCP.split('\n').length : 0);
     $('chatMCP').classList.toggle('web',!!policy.MCP);
@@ -549,7 +561,7 @@ function initConversation() {
   input.oninput = () => { draft.text = input.value; controls(); };
   model.oninput = () => { draft.models[draft.client] = model.value; controls(); };
   function request() {
-    return {Worktree:draft.tree || '',ResourceEpoch:draft.resourceEpoch || '',WorkspaceVersion:activeWorkspace(current)?.Version || 0,IncludeMemory:$('includeMemory').checked,
+    return {Trust:{Version:current.Conversation.TrustVersion || 0},Worktree:draft.tree || '',ResourceEpoch:draft.resourceEpoch || '',WorkspaceVersion:activeWorkspace(current)?.Version || 0,IncludeMemory:$('includeMemory').checked,
       Thread:current.Thread,Base:latest(current)?.ID || 0,Client:draft.client,ProfileVersion:profile().Version || 0,Model:model.value.trim(),
       Tools:draft.tools,Revision:draft.revision,Pin:draft.pin,Text:input.value,Token:current.Conversation.Paths[draft.client]};
   }
@@ -626,7 +638,15 @@ function initConversation() {
   $('chatPin').oninput = () => $('chatPin').setCustomValidity('');
   $('chatClose').onclick = () => dialog.close();
   dialog.onclose = () => { $('chatPin').value = $('chatPrompt').textContent = ''; };
-  return {open,render,repos,sending:()=>sending,
+  async function reviewPending(e,workspace) {
+    await open(e.Thread);
+    const t=latest(current);
+    if(current?.WorkspaceID!==workspace || current.Thread!==e.Thread || t?.ID!==e.Turn || t.Harness!==e.Client) return notify('This request changed. Reopen Permissions.');
+    if(current.Conversation.PendingMCP)return reviewMCP(current,t);
+    if(current.Conversation.PendingResource)return reviewResource(current,t,addResult,epoch=>{if(draft.resourceEpoch===current.Conversation.Resources.Epoch)draft.resourceEpoch=epoch;});
+    notify('This request is no longer pending.');
+  }
+  return {open,render,repos,reviewPending,sending:()=>sending,
     forget:(id,name)=>drafts.delete(draftKey(id,name)),
     hasDraft(id,name) {
       const d = drafts.get(draftKey(id,name));

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/hysp-tech/ghostplex/internal/localdb"
+	"github.com/hysp-tech/ghostplex/internal/project"
 	"github.com/hysp-tech/ghostplex/internal/sac"
 )
 
@@ -98,6 +99,13 @@ func (s *session) transferChat(ctx context.Context, r request) error {
 	if err = attachChatDB(ctx, conn, "dest", target.Space, chatFile); err != nil {
 		return err
 	}
+	home, err := project.WorkspaceHome()
+	if err != nil {
+		return err
+	}
+	if err = attachChatDB(ctx, conn, "registry", home, "registry.sqlite"); err != nil {
+		return err
+	}
 	src := "dest"
 	if !same {
 		src = "src"
@@ -164,7 +172,13 @@ func (s *session) transferChat(ctx context.Context, r request) error {
  INSERT INTO dest.chat_search(turn_id,activity) SELECT fresh,activity FROM src.chat_search JOIN mapping ON turn_id=old;`); err != nil {
 		return err
 	}
+	if err = resetThreadTrust(ctx, tx, r.Destination, r.NewThread); err != nil {
+		return err
+	}
 	if move {
+		if err = resetThreadTrust(ctx, tx, s.spaceID(), r.Thread); err != nil {
+			return err
+		}
 		if err = exec(`UPDATE src.chat_ids SET floor=max(floor,(SELECT max(old) FROM mapping));
  DELETE FROM src.resource_calls WHERE turn_id IN (SELECT old FROM mapping);
  DELETE FROM src.resource_selection WHERE thread=(SELECT thread FROM src.turns WHERE id=(SELECT max(old) FROM mapping));

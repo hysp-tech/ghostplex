@@ -386,7 +386,7 @@ func (s *session) githubOperation(ctx context.Context, x resource, p resourceOp)
 	case "github_comment":
 		err = access.api(ctx, root+"/issues/"+num+"/comments", map[string]string{"body": p.Body}, &row)
 	case "github_create_pr":
-		err = access.api(ctx, root+"/pulls", map[string]any{"title": p.Title, "body": p.Body, "head": p.Head, "base": p.Base, "draft": true}, &row)
+		return access.openDraftPR(ctx, x, p, "")
 	default:
 		return "", errResources
 	}

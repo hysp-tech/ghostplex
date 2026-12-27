@@ -173,7 +173,7 @@ func TestResourceDynamicReview(t *testing.T) {
 	p.Tool = "resource_attach"
 	p.Path = ""
 	r = repoProposal(t, s, p)
-	s.autoResource(ctx, "main", v.Epoch, "codex", resourceAnswer(p), r.ID)
+	s.autoResource(ctx, request{Thread: "main", ResourceEpoch: v.Epoch, Client: "codex"}, resourceAnswer(p), r.ID, 0)
 	if repoState(t, s).Selected[x.ID] != "thread" {
 		t.Fatal("automatic attach failed")
 	}
@@ -293,7 +293,7 @@ func TestGitHubReviewedOperations(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&args) != nil || args["head"] != "topic" || args["base"] != "main" || args["draft"] != true {
 				t.Fatal("expected draft PR on reviewed branches", args)
 			}
-			return githubReply(`{"number":4}`), nil
+			return githubReply(`{"number":4,"draft":true,"head":{"ref":"topic"},"base":{"ref":"main"}}`), nil
 		case "POST /repos/team/web/issues/4/comments":
 			return githubReply(`{"body":"done"}`), nil
 		default:

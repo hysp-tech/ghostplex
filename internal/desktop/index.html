@@ -38,7 +38,7 @@
     <h2 class="row">Review queue <span id="count" class="badge"></span></h2>
     <div id="queue"></div>
   </div>
-  <footer class="row"><svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="8" width="12" height="10" rx="2"/><path d="M6 8V6a4 4 0 0 1 8 0v2"/></svg>Local workspace <span class="end" id="appVersion">v0.53.0</span></footer>
+  <footer class="row"><svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="8" width="12" height="10" rx="2"/><path d="M6 8V6a4 4 0 0 1 8 0v2"/></svg>Local workspace <span class="end" id="appVersion">v0.61.0</span></footer>
 </nav>
 <div id="threadMenu" role="menu" hidden></div>
 <main>
@@ -75,7 +75,7 @@
           <button class="end primary" id="chatSend">Send ↑</button><button class="end danger" id="chatStop" hidden>Stop</button>
         </div>
       </div>
-      <div class="row" id="chatFoot"><button class="link" id="chatPreview">View context</button><small id="chatScope"></small></div>
+      <div class="row" id="chatFoot"><button id="chatTrust" class="row" title="Trust &amp; Permissions"><svg width="15" height="16" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 1.5 18 5v5c0 5-4 8-8 10.5C6 18 2 15 2 10V5z"/><path d="m6 10 3 3 5-6"/></svg><span>Permissions</span></button><button class="link" id="chatPreview">View context</button><small id="chatScope"></small></div>
       <small id="chatIssue" role="status" hidden></small>
       <details id="cursorSetup" hidden><summary>Set up Cursor CLI on Mac</summary>
         <small>Run these commands in Terminal. The installer creates the agent and cursor-agent commands in ~/.local/bin. GhostPlex checks again automatically.</small>
@@ -138,6 +138,12 @@
 </aside>
 <template id="envLocal"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="17" height="14" rx="3"/><path d="m5 7 3 3-3 3m5 0h4"/></svg></template>
 <template id="envRemote"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="8"/><ellipse cx="10" cy="10" rx="3.5" ry="8"/><path d="M2 10h16"/></svg></template>
+<dialog id="trustDialog" aria-labelledby="trustHeading">
+  <header class="row"><h1 id="trustHeading">Trust &amp; Permissions</h1><small id="trustWhere"></small><button id="trustClose" class="link">Done</button></header>
+  <div id="trustTabs" class="row"></div>
+  <div class="scroll" id="trustBody"></div>
+  <footer class="row"><small id="trustStatus" role="status"></small><button id="trustPause" class="end">Pause automation</button></footer>
+</dialog>
 <dialog id="resourceDialog" aria-labelledby="resourceTitle">
   <header class="row"><h1 id="resourceTitle">Resources</h1><button id="resourceMode" class="link end">Manage resources</button></header>
   <div class="scroll" id="resourceBody"></div>
@@ -175,6 +181,7 @@
     <input id="spaceDescription" maxlength="240" placeholder="What are you working on?">
     <div id="folderActions" class="row"><button id="pickFolder">Choose folder…</button><button id="clearFolder" class="link" hidden>Remove</button></div>
     <small id="spaceFolder"></small>
+    <button id="spaceTrust" class="link" hidden>Trust &amp; Permissions…</button>
     <button id="spaceResources" class="link" hidden>Manage resources & GitHub accounts…</button>
     <details id="spaceDefaults"><summary>Agent defaults & instructions</summary>
       <div class="pair">
@@ -224,7 +231,7 @@
     <pre id="mcpOutput" class="envTarget" hidden></pre>
     <small>Results are untrusted. Only status and timing are saved unless you send the result.</small>
   </div>
-  <footer class="row"><button id="mcpClose">Cancel</button><button id="mcpRun" class="primary end">Run once</button><button id="mcpAdd" class="primary end" hidden>Add to message</button></footer>
+  <footer class="row"><button id="mcpClose">Cancel</button><button id="mcpDeny" class="danger">Deny</button><button id="mcpRun" class="primary end">Run once</button><button id="mcpAdd" class="primary end" hidden>Add to message</button></footer>
 </dialog>
 <dialog id="pythonDialog" aria-labelledby="pythonTitle">
   <header class="row"><h1 id="pythonTitle">Run Python</h1><span class="localTag">Local sandbox</span></header>

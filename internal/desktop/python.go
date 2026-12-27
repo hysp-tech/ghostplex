@@ -99,8 +99,8 @@ func (s *session) pythonRequest(ctx context.Context, r request) (any, error) {
 	if err := a.validate(ctx, db, r.Thread); err != nil {
 		return nil, err
 	}
-	var answer string
-	if err := db.QueryRowContext(ctx, `SELECT answer FROM turns WHERE id=? AND thread=? AND state='completed'`, a.Turn, r.Thread).Scan(&answer); err != nil || !pythonBlock(answer, a.Source) {
+	var answer, harness string
+	if err := db.QueryRowContext(ctx, `SELECT answer,harness FROM turns WHERE id=? AND thread=? AND state='completed'`, a.Turn, r.Thread).Scan(&answer, &harness); err != nil || !pythonBlock(answer, a.Source) {
 		return nil, errors.New("use a complete, unindented python fence up to 32 KiB without hidden characters")
 	}
 	p, _, err := policies(ctx, db, r.Thread)
@@ -111,6 +111,11 @@ func (s *session) pythonRequest(ctx context.Context, r request) (any, error) {
 	if err != nil {
 		return nil, errors.New("Python is busy in another window")
 	}
+	ticket, err := s.humanGate(ctx, trustEvent{Thread: r.Thread, Turn: a.Turn, Client: harness, Tool: "python", By: "You"})
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
 	runCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	j := &pythonJob{rand.Text(), r.Thread, cancel, make(chan pythonResult, 1)}
 	s.python = j
@@ -119,6 +124,7 @@ func (s *session) pythonRequest(ctx context.Context, r request) (any, error) {
 		defer cancel()
 		start := time.Now()
 		result := runPython(runCtx, path, ref.Source)
+		ticket.finish(result.State, "")
 		result.MS = time.Since(start).Milliseconds()
 		recordActivity(db, ref.Turn, toolEvent{Kind: "python-" + result.State, MS: result.MS, Block: ref.Block})
 		db.Close()

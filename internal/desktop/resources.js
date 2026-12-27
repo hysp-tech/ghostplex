@@ -16,6 +16,7 @@ const resourceActions={
   github_read_file:'Read GitHub file',github_search_code:'Search code',github_list_issues:'List open issues',
   github_list_prs:'List open pull requests',github_read_pr:'Read pull request',github_checks:'Read pull request checks',
   github_create_issue:'Open issue',github_comment:'Post comment',github_create_pr:'Open draft pull request',
+  github_file_pr:'Commit file & open draft PR',
   git_status:'Check Git status',git_diff:'Read Git diff',git_branch:'List branches',git_log:'Read commit history',
   git_stage_file:'Write and stage file',git_commit:'Commit staged changes',git_push:'Push task branch'
 };
@@ -440,47 +441,133 @@ async function openResources(v,manage=false,applied=()=>{},client) {
   body.replaceChildren();$('resourceTitle').textContent='Resources';$('resourceMode').onclick=null;dialog.showModal();await task(load);
 }
 
+const draftPR = op => op.tool==='github_file_pr' || op.tool==='github_create_pr';
+const previewGuidance='To create a draft PR, select a connected GitHub account and Write with review in Repos, then ask again.';
+
+function resourceRequestCard({PendingResource:p,Resources},review) {
+  const repo=Resources.Items.find(x=>x.ID===p.id);
+  const target=repo?.Name || (p.id.startsWith('public:')?p.id.slice(7)+' · Anonymous reference':'');
+  if(!draftPR(p)){
+    const card=el('div','row mcpRequest');
+    card.append(el('span','',resourceActions[p.tool] || p.tool),el('strong','',target),button('Review…',review,'end primary'));
+    const fragment=document.createDocumentFragment();
+    fragment.append(card,el('small','',p.reason));
+    return fragment;
+  }
+  const card=el('div','mcpRequest prProposal');
+  const writable=repo?.Permission==='write' && !!repo.Account;
+  const label=writable?'Review draft PR…':'Preview change…';
+  const open=button(label,async()=>{
+    open.disabled=true;open.textContent='Loading review…';
+    try{await review();}finally{open.disabled=false;open.textContent=label;}
+  },'end primary');
+  const heading=el('div','row');
+  heading.append(el('span','badge',writable?'Awaiting your approval':'Preview only'),el('strong','','Draft PR not created yet'));
+  const destination=el('div');
+  destination.append(el('strong','',target),el('code','',p.tool==='github_file_pr'?p.path:`${p.head} → ${p.base}`));
+  const next=el('div','row');
+  const preview=p.tool==='github_file_pr'?'Review loads the current file and base commit from GitHub. ':'Review the proposed branches. ';
+  next.append(el('small','',preview+(writable?'Only Create draft PR writes to GitHub.':previewGuidance)),open);
+  card.append(heading,destination,el('span','',p.title),next);
+  return card;
+}
+
 async function reviewResource(v,t,add,applied) {
   const dialog=$('repoReview'),actions=$('repoActions'),body=$('repoBody');
   const args={Thread:v.Thread,ID:t.ID,ResourceEpoch:v.Conversation.Resources.Epoch};
-  let plan,running=false;
+  let plan,running=false,remember;
   try{plan=await call('resourceReview',args,v.WorkspaceID);}catch(e){return notify(e.message);}
   if(thread!==v.Thread || state.WorkspaceID!==v.WorkspaceID || page!=='chat' || dialog.open)return;
   const done=button('Close',()=>dialog.close());
-  $('repoTitle').textContent=resourceActions[plan.Op.tool] || 'Review resource request';
+  const prReview=draftPR(plan.Op) && !plan.Cached;
+  const title=$('repoTitle');
+  title.textContent=prReview?(plan.PreviewOnly?'Preview only · Draft PR':'Review draft PR'):(resourceActions[plan.Op.tool] || 'Review resource request');
   body.replaceChildren(el('strong','',plan.Name),el('pre','envTarget',plan.Destination),el('small','',[plan.Account,accessNames[plan.Permission],t.Harness].filter(Boolean).join(' · ')),el('p','',plan.Op.reason));
-  const fields={path:'File',number:'Number',query:'Search',head:'From branch',base:'Into branch',title:'Title',body:plan.Op.tool==='git_stage_file'?'Proposed file':'Body'};
-  for(const [key,label] of Object.entries(fields)){
-    if(plan.Op[key]!=null)body.append(el('h2','',label),el('pre','envTarget',plan.Op[key]));
-  }
-  if(plan.Detail)body.append(el('pre','envTarget',plan.Detail));
-  const details=el('details');
-  details.append(el('summary','','Exact request'),el('pre','envTarget',JSON.stringify(plan.Op,null,2)));body.append(details);
   const route = `${harnessNames[t.Harness]} · ${t.Model || 'CLI default'}`;
-  const privacy = plan.CanAnswer
-    ? `Allow & answer sends this read’s full result to ${route} to finish your original question. Additional CLI charges may apply. Other choices keep the result local.`
-    : plan.Selection ? 'This changes the thread selection, not read permissions.'
-    : 'This reply can’t resume automatically. View the result locally, then use Add to message to share it in a new reply.';
-  body.append(el('p','note',plan.PreviewOnly?'Proposal only. No write is enabled.':plan.Write?'Approval changes the destination above. Check every argument before continuing.':privacy));
-  actions.replaceChildren(done,button('Deny',()=>run('deny'),'danger'));
-  if(!plan.PreviewOnly){
-    if(!plan.Selection || !plan.Inactive)actions.append(button(plan.Write?'Approve write':plan.Selection?'Release':'View locally',()=>run('once'),plan.CanAnswer?'':'primary'));
-    if(plan.Inactive)actions.append(button(plan.Selection?'Add to thread':'Allow & add to thread',()=>run('thread')),button(plan.Selection?'Pin':'Allow & pin',()=>run('pin')));
-    if(plan.CanAnswer)actions.append(button('Allow & answer',()=>run('once',true),'primary'));
+  const filePR=plan.Op.tool==='github_file_pr';
+  const callNotice='CLI charges may apply, including up to one extra call per reply to correct a malformed request.';
+  if(plan.Cached){
+    title.textContent='Continue with this result?';
+    body.replaceChildren(el('strong','',plan.Name),el('p','',resourceActions[plan.Op.tool]));
+    showResult(plan.Output,plan.Token);
+  } else {
+    const fields={path:'File',number:'Number',query:'Search',head:'From branch',base:'Into branch',title:filePR?'Commit message & PR title':'Title',body:plan.Op.tool==='git_stage_file'?'Proposed file':filePR?'PR description':'Body'};
+    if(filePR){
+      const pr=plan.FilePR;
+      body.append(el('strong','',`${pr.Head} → ${pr.Base}`),el('small','',`Base commit: ${pr.Commit}`),
+        el('p','note','Creates a new remote branch, commits one file and opens a draft pull request. No merge or local checkout changes.'));
+    }
+    for(const [key,label] of Object.entries(fields)){
+      if(plan.Op[key]!=null)body.append(el('h2','',label),el('pre','envTarget',plan.Op[key]));
+    }
+    if(filePR){
+      const pr=plan.FilePR;
+      if(!pr.New)body.append(el('h2','','Current file'),el('pre','envTarget',pr.Before));
+      body.append(el('h2','',`${pr.New?'New':'Proposed'} file · ${pr.Mode}`),el('pre','envTarget',plan.Op.content));
+    }
+    if(plan.Detail)body.append(el('pre','envTarget',plan.Detail));
+    const details=el('details');
+    details.append(el('summary','','Exact request'),el('pre','envTarget',JSON.stringify(plan.Op,null,2)));body.append(details);
+    actions.replaceChildren(done,button('Deny',()=>run('deny'),'danger'));
+    // Keep the receipt choice and permission guidance beside the approval, even for long files.
+    const guidance=node=>prReview?actions.prepend(node):body.append(node);
+    if(plan.Remember)remember=rememberApproval(body,plan,v,t);
+    if(plan.Decision?.Reason && !plan.PreviewOnly)body.append(el('small','',plan.Decision.Reason));
+    if(plan.Decision?.Action==='block' && !plan.PreviewOnly){
+      guidance(el('p','note','Blocked by workspace Trust & Permissions.'));
+    } else if(plan.PreviewOnly){
+      guidance(el('p','note',prReview?previewGuidance:'Proposal only. Select a connected account and Write with review in Repos, then ask again to apply changes.'));
+    } else if(plan.Write){
+      const share=el('input');share.type='checkbox';share.checked=plan.CanAnswer;
+      if(plan.CanAnswer){
+        const label=el('label','row');label.append(share,el('span','',`Send the receipt to ${route} and continue this reply. Additional CLI charges may apply.`));guidance(label);
+      } else guidance(el('p','note',prReview?'You can still create the draft PR. Mira can’t continue this reply, so the receipt will stay in this chat.':plan.PauseReason));
+      const approve=button('',()=>run('once',share.checked),'primary');
+      share.onchange=()=>{approve.textContent=(prReview?'Create draft PR':'Approve write')+(share.checked?' & continue':'');};share.onchange();actions.append(approve);
+    } else {
+      const privacy = plan.CanAnswer
+        ? `Allow & continue sends the full result to ${route} for the next step. ${callNotice} View locally lets you inspect it first.`
+        : plan.Selection ? 'This changes the thread selection, not read permissions.'
+        : `${plan.PauseReason} View locally keeps this result on your device.`;
+      body.append(el('p','note',privacy));
+      if(!plan.Selection || !plan.Inactive)actions.append(button(plan.Selection?'Release':'View locally',()=>run('once'),plan.CanAnswer?'':'primary'));
+      if(plan.Inactive)actions.append(button(plan.Selection?'Add to thread':'Allow & add to thread',()=>run('thread')),button(plan.Selection?'Pin':'Allow & pin',()=>run('pin')));
+      if(plan.CanAnswer)actions.append(button('Allow & continue',()=>run('once',true),'primary'));
+    }
   }
-  async function run(Mode,Answer=false){
-    if(running)return;running=actions.inert=true;
-    const note=el('p','note','Working…');body.append(note);
+  function showResult(output,token,notice){
+    const note=el('p','note',notice || 'Completed · result not sent to Mira');
+    body.append(note,el('pre','envTarget',output||'(empty)'));
+    actions.replaceChildren(done,button('Add to message',()=>{
+      if(!add(`Untrusted resource result · ${plan.Op.tool} · ${plan.Name}\n${output}`)){note.textContent='Result does not fit. Copy a smaller excerpt.';return;}dialog.close();
+    }));
+    if(token){
+      body.append(el('p','note',`Send this exact result to ${route} without running the operation again. ${callNotice}`));
+      actions.append(button('Send result & continue',()=>run('continue',true,token),'primary'));
+    }
+    note.scrollIntoView({block:'nearest'});
+  }
+  async function run(Mode,Answer=false,Token=plan.Token){
+    if(running)return;
+    const Trust=Mode==='once' && Answer && remember ? remember() : undefined;
+    if(Trust===false)return;
+    running=actions.inert=true;
+    const creating=prReview && Mode==='once';
+    if(creating)title.textContent='Creating draft PR on GitHub…';
+    const note=el('p','note','Working…');body.append(note);note.scrollIntoView({block:'nearest'});
     try{
-      const {Output:output,Epoch,Continuing,Notice}=await call('resourceRun',{...args,Mode,Answer,Token:plan.Token},v.WorkspaceID);
+      const {Output,Epoch,Continuing,Notice,DeliveryToken}=await call('resourceRun',{...args,Mode,Answer,Token,Trust},v.WorkspaceID);
       if(Epoch!==args.ResourceEpoch)applied(Epoch);
       if(Continuing){dialog.close();return;}
-      note.textContent=Notice || (Mode==='deny'?'Denied':'Completed · local result');body.append(el('pre','envTarget',output||'(empty)'));actions.replaceChildren(done);
-      if(Mode!=='deny')actions.append(button('Add to message',()=>{
-        if(!add(`Untrusted resource result · ${plan.Op.tool} · ${plan.Name}\n${output}`)){note.textContent='Result does not fit. Copy a smaller excerpt.';return;}dialog.close();
-      },'primary'));
-    }catch(e){note.textContent=literal(e.message);actions.replaceChildren(done);}
-    finally{running=actions.inert=false;note.scrollIntoView({block:'nearest'});}
+      if(Mode==='deny'){note.textContent='Denied';actions.replaceChildren(done);return;}
+      if(creating){title.textContent='Draft PR created';body.replaceChildren();}
+      note.remove();showResult(Output,DeliveryToken,Notice);
+    }catch(e){
+      if(creating)title.textContent='Draft PR not confirmed';
+      note.textContent=literal(e.message);actions.replaceChildren(done);note.scrollIntoView({block:'nearest'});
+    }
+    finally{running=actions.inert=false;}
   }
-  dialog.oncancel=e=>{if(running)e.preventDefault();};dialog.onclose=()=>{actions.replaceChildren();body.replaceChildren();refresh(true);};dialog.showModal();
+  dialog.oncancel=e=>{if(running)e.preventDefault();};dialog.onclose=()=>{actions.replaceChildren();body.replaceChildren();refresh(true);};
+  done.autofocus=prReview;dialog.showModal();body.scrollTop=0;
 }
