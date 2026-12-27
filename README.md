@@ -228,9 +228,11 @@ Every reader can see the whole space, including targeted handoffs. `-agent` is a
 
 ## Development
 
+See the [contribution guide](contribution.md) for setup, testing and pull request guidelines.
+
 ```sh
 go test ./...
 go vet ./...
 ```
 
-[MIT](LICENSE)
+[MIT + No Capture License (MITNC-1.1)](LICENSE)
