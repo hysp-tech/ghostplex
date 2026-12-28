@@ -345,6 +345,22 @@ func (s *session) githubOperation(ctx context.Context, x resource, p resourceOp)
 		}
 		var file struct{ Type, Content, Encoding string }
 		if err = get(path, &file); err != nil {
+			// Public reference reads must remain exact, copyable file contents.
+			// For a workspace repo, a verified missing file is a useful read result.
+			if x.Kind == "github" && errors.Is(err, githubHTTPError(http.StatusNotFound)) && strings.Count(p.Path, "/") < 5 {
+				tip, e := access.branchSnapshot(ctx, x)
+				if e != nil {
+					return "", e
+				}
+				entry, e := access.fileEntry(ctx, x, tip.Tree, p.Path)
+				if e != nil {
+					return "", e
+				}
+				if entry == nil {
+					raw, _ := json.Marshal(map[string]string{"status": "file_not_found", "path": p.Path, "branch": tip.Base, "commit": tip.Commit})
+					return string(raw), nil
+				}
+			}
 			return "", err
 		}
 		raw, e := base64.StdEncoding.DecodeString(file.Content)

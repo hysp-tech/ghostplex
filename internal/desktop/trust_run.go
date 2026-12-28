@@ -112,6 +112,15 @@ func (s *session) automate(ctx context.Context, c *resourceChain, v *resourceVie
 				event("Review needed · check base branch and file")
 				return
 			}
+			// A direct new-file proposal may collide with an existing path.
+			// Require human review unless Mira saw the exact current contents.
+			if !plan.New {
+				read, ok := c.seen[resourceOp{Tool: "github_read_file", ID: p.ID, Path: p.Path}]
+				if !ok || read.output != plan.Before {
+					event("Review needed · existing file not read or changed")
+					return
+				}
+			}
 		case "git_stage_file":
 			if x.Kind != "worktree" || x.Agent != r.Client || x.OwnerThread != r.Thread {
 				return
@@ -184,7 +193,7 @@ func (s *session) automate(ctx context.Context, c *resourceChain, v *resourceVie
 	label := p.Tool + " · " + x.Name
 	if err != nil {
 		if !p.write() {
-			event("Read failed · " + label)
+			event(readFailureStatus(err) + " · " + label)
 			return "", false, false
 		}
 		event("Write not confirmed · " + label)

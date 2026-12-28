@@ -12,6 +12,19 @@ import (
 	"time"
 )
 
+// Persist only fixed diagnostics, never provider errors or file contents.
+func readFailureStatus(err error) string {
+	var status githubHTTPError
+	switch {
+	case errors.As(err, &status):
+		return fmt.Sprintf("Read failed · GitHub HTTP %d · check path, branch and account access", status)
+	case errors.Is(err, errGHLogin), errors.Is(err, errGHChanged):
+		return "Read failed · check GitHub CLI sign-in"
+	default:
+		return "Read failed · check resource access and request limits"
+	}
+}
+
 // Keep automated calls on a positive read-only list, even if the general
 // reviewed operation catalog gains new actions. Never dispatch a selection,
 // write, or arbitrary MCP operation here.

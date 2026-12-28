@@ -45,7 +45,19 @@ func (s *session) recheckFilePR(ctx context.Context, x resource, reviewed filePR
 }
 
 func (a githubAccess) filePRBase(ctx context.Context, x resource, head string) (filePRPlan, error) {
-	plan := filePRPlan{Base: x.Branch, Head: head}
+	plan, err := a.branchSnapshot(ctx, x)
+	if err != nil {
+		return plan, err
+	}
+	if !validBranch(head) || !strings.HasPrefix(head, "ghostplex/") || plan.Base == head {
+		return plan, errResources
+	}
+	plan.Head = head
+	return plan, nil
+}
+
+func (a githubAccess) branchSnapshot(ctx context.Context, x resource) (filePRPlan, error) {
+	plan := filePRPlan{Base: x.Branch}
 	root := "/repos/" + x.Name
 	if plan.Base == "" {
 		var repo githubRow
@@ -57,7 +69,7 @@ func (a githubAccess) filePRBase(ctx context.Context, x resource, head string) (
 		}
 		plan.Base = repo.Default
 	}
-	if !validBranch(plan.Base) || !validBranch(head) || !strings.HasPrefix(head, "ghostplex/") || plan.Base == head {
+	if !validBranch(plan.Base) {
 		return plan, errResources
 	}
 	var branch struct {
@@ -77,72 +89,84 @@ func (a githubAccess) filePRBase(ctx context.Context, x resource, head string) (
 	return plan, nil
 }
 
-// Walk tree entries rather than Contents, which may follow symlinks. Only
-// replace a regular text blob or create one in an existing directory.
-func (a githubAccess) previewFilePR(ctx context.Context, x resource, p resourceOp, plan *filePRPlan) error {
-	root := "/repos/" + x.Name + "/git/"
-	tree := plan.Tree
-	parts := strings.Split(p.Path, "/")
+type githubTreeEntry struct{ Path, Type, Mode, SHA string }
+
+// A nil entry without an error means only the leaf is absent. Never infer
+// absence from a Contents 404, a partial listing or a missing parent.
+func (a githubAccess) fileEntry(ctx context.Context, x resource, tree, path string) (*githubTreeEntry, error) {
+	parts := strings.Split(path, "/")
+	if len(parts) > 5 || !safeResourcePath(path) {
+		return nil, errResources
+	}
 	for i, part := range parts {
 		var listing struct {
 			SHA       string
-			Truncated bool
-			Tree      []struct{ Path, Type, Mode, SHA string }
+			Truncated *bool
+			Tree      []githubTreeEntry
 		}
-		if err := a.api(ctx, root+"trees/"+tree, nil, &listing); err != nil {
-			return err
+		if err := a.api(ctx, "/repos/"+x.Name+"/git/trees/"+tree, nil, &listing); err != nil {
+			return nil, err
 		}
-		if listing.SHA != tree || listing.Truncated {
-			return errors.New("Could not verify the entire GitHub directory. Use an isolated worktree instead.")
+		if listing.SHA != tree || listing.Truncated == nil || *listing.Truncated || listing.Tree == nil {
+			return nil, errors.New("Could not verify the entire GitHub directory. Use an isolated worktree instead.")
 		}
-		tree = ""
+		var found *githubTreeEntry
 		for _, entry := range listing.Tree {
-			if entry.Path != part {
-				continue
+			if entry.Path == "" {
+				return nil, errResources
 			}
-			if !gitSHA.MatchString(entry.SHA) {
-				return errResources
-			}
-			if i < len(parts)-1 {
-				if entry.Type != "tree" || entry.Mode != "040000" {
-					return errResources
+			if entry.Path == part {
+				if found != nil || !gitSHA.MatchString(entry.SHA) {
+					return nil, errResources
 				}
-				tree = entry.SHA
-				break
+				found = &entry
 			}
-			if entry.Type != "blob" || (entry.Mode != "100644" && entry.Mode != "100755") {
-				return errors.New("Only regular files can be replaced.")
-			}
-			var blob struct{ SHA, Content, Encoding string }
-			if err := a.api(ctx, root+"blobs/"+entry.SHA, nil, &blob); err != nil {
-				return err
-			}
-			raw, err := base64.StdEncoding.DecodeString(blob.Content)
-			if err != nil || blob.SHA != entry.SHA || blob.Encoding != "base64" {
-				return errResources
-			}
-			before, err := textResult(raw)
-			if err != nil {
-				return err
-			}
-			if a.token != "" && strings.Contains(before, a.token) {
-				return errResources
-			}
-			if before == p.Content {
-				return errors.New("The proposed file is already identical on the base branch. No PR needed.")
-			}
-			plan.Before, plan.Mode = before, entry.Mode
-			return nil
 		}
-		if tree == "" {
-			if i != len(parts)-1 {
-				return errors.New("Choose an existing directory for the new file.")
-			}
-			plan.New, plan.Mode = true, "100644"
-			return nil
+		if i == len(parts)-1 {
+			return found, nil
 		}
+		if found == nil || found.Type != "tree" || found.Mode != "040000" {
+			return nil, errors.New("Choose an existing directory for the new file.")
+		}
+		tree = found.SHA
 	}
-	return errResources
+	return nil, errResources
+}
+
+// Walk tree entries rather than Contents, which may follow symlinks. Only
+// replace a regular text blob or create one in an existing directory.
+func (a githubAccess) previewFilePR(ctx context.Context, x resource, p resourceOp, plan *filePRPlan) error {
+	entry, err := a.fileEntry(ctx, x, plan.Tree, p.Path)
+	if err != nil {
+		return err
+	}
+	if entry == nil {
+		plan.New, plan.Mode = true, "100644"
+		return nil
+	}
+	if entry.Type != "blob" || (entry.Mode != "100644" && entry.Mode != "100755") {
+		return errors.New("Only regular files can be replaced.")
+	}
+	var blob struct{ SHA, Content, Encoding string }
+	if err := a.api(ctx, "/repos/"+x.Name+"/git/blobs/"+entry.SHA, nil, &blob); err != nil {
+		return err
+	}
+	raw, err := base64.StdEncoding.DecodeString(blob.Content)
+	if err != nil || blob.SHA != entry.SHA || blob.Encoding != "base64" {
+		return errResources
+	}
+	before, err := textResult(raw)
+	if err != nil {
+		return err
+	}
+	if a.token != "" && strings.Contains(before, a.token) {
+		return errResources
+	}
+	if before == p.Content {
+		return errors.New("The proposed file is already identical on the base branch. No PR needed.")
+	}
+	plan.Before, plan.Mode = before, entry.Mode
+	return nil
 }
 
 func (a githubAccess) createFilePR(ctx context.Context, x resource, p resourceOp, plan filePRPlan) (string, error) {

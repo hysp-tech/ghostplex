@@ -75,6 +75,11 @@ func mockFilePR(t *testing.T, s *session) *prFixture {
 			case "/commits":
 				f.reads++
 				return reply(`[{"sha":%q,"commit":{"committer":{"date":"2026-12-25T05:00:00Z"}}}]`, baseSHA)
+			case "/contents/CONTRIBUTING.md":
+				f.reads++
+				resp := githubReply(`{}`)
+				resp.StatusCode = http.StatusNotFound
+				return resp, nil
 			case "/contents/LICENSE":
 				f.reads++
 				return file("current-text")
@@ -349,5 +354,152 @@ func TestResourceReferenceRestrictionsAndWriteLimit(t *testing.T) {
 	op.Content += "!"
 	if out, err := run(); err != nil || !strings.Contains(out, "write limit") || chain.pending.ID != "" || f.writes != 0 {
 		t.Fatal(out, err)
+	}
+}
+
+func TestMissingFileThroughDraftPR(t *testing.T) {
+	for _, mode := range []string{"reviewed", "automatic", "local preview"} {
+		t.Run(mode, func(t *testing.T) {
+			s := chatFixture(t, `if /usr/bin/grep -q 'GhostPlex confirmed write result' "$TRACE/stdin"; then
+ printf 'Opened https://github.com/team/web/pull/42'
+elif /usr/bin/grep -q '"Read":1' "$TRACE/stdin" && /usr/bin/grep -q 'file_not_found' "$TRACE/stdin"; then
+ /bin/cat "$TRACE/propose"
+else
+ /bin/cat "$TRACE/probe"
+fi`)
+			if err := s.startRegistry(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.shutdown(); s.registry.Close() })
+			f := mockFilePR(t, s)
+			probe := resourceOp{ID: f.repo.ID, Tool: "github_read_file", Path: "CONTRIBUTING.md", Reason: "Check for existing guide"}
+			f.op.Path, f.op.Title, f.op.Content = "contribution.md", "Add guide", "# Contributing\n"
+			for name, op := range map[string]resourceOp{"probe": probe, "propose": f.op} {
+				if err := os.WriteFile(filepath.Join(os.Getenv("TRACE"), name), []byte(resourceAnswer(op)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "automatic" {
+				repoChange(t, s, request{Action: "resourceAutoReads", Resource: f.repo, Client: "codex", Enabled: true})
+			}
+			r := chatRequest(t, s, "codex", "Create contribution.md in a PR")
+			r.ResourceEpoch, r.WorkspaceVersion = repoState(t, s).Epoch, 1
+			if _, err := s.chat(t.Context(), r); err != nil {
+				t.Fatal(err)
+			}
+			c := waitChat(t, s, "completed")
+			review := request{Action: "resourceReview", Thread: "main", ResourceEpoch: r.ResourceEpoch, ID: c.latest().ID}
+			if mode != "automatic" {
+				plan := workspaceCall(t, s, review).(resourceReview)
+				if plan.Op != probe || !plan.CanAnswer {
+					t.Fatal(plan)
+				}
+				run := review
+				run.Action, run.Mode, run.Answer, run.Token = "resourceRun", "once", mode != "local preview", plan.Token
+				result := workspaceCall(t, s, run).(resourceResult)
+				if mode == "local preview" {
+					if result.Continuing || result.DeliveryToken == "" || !strings.Contains(result.Output, `"status":"file_not_found"`) || strings.Contains(trace(t, "stdin"), baseSHA) {
+						t.Fatal(result)
+					}
+					run.Mode, run.Answer, run.Token = "continue", true, result.DeliveryToken
+					workspaceCall(t, s, run)
+				}
+				c = waitChat(t, s, "completed")
+			}
+			if f.reads != 1 || f.writes != 0 || c.PendingResource == nil || *c.PendingResource != f.op || !strings.Contains(trace(t, "stdin"), baseSHA) {
+				t.Fatal(c.latest(), f)
+			}
+			plan := workspaceCall(t, s, review).(resourceReview)
+			if !plan.FilePR.New || plan.FilePR.Before != "" || f.writes != 0 {
+				t.Fatal(plan)
+			}
+			review.Action, review.Mode, review.Answer, review.Token = "resourceRun", "once", true, plan.Token
+			workspaceCall(t, s, review)
+			c = waitChat(t, s, "completed")
+			if len(c.Turns) != 1 || c.latest().ID != review.ID || !strings.Contains(c.latest().Answer, "/pull/42") || f.writes != 4 || f.reads != 1 {
+				t.Fatal(c.latest(), f)
+			}
+		})
+	}
+}
+
+func TestFileReadRequiresVerifiedAbsence(t *testing.T) {
+	for _, test := range []string{"forbidden", "unknown branch", "truncated", "missing tree", "present", "public reference"} {
+		t.Run(test, func(t *testing.T) {
+			s, _ := workspaceFixture(t)
+			f := mockFilePR(t, s)
+			transport := s.githubTransport
+			s.githubTransport = oauthTransport(func(r *http.Request) (*http.Response, error) {
+				failure := func(code int) (*http.Response, error) {
+					resp := githubReply(`{"message":"untrusted response"}`)
+					resp.StatusCode = code
+					return resp, nil
+				}
+				if strings.Contains(r.URL.Path, "/contents/") {
+					if test == "forbidden" {
+						return failure(403)
+					}
+					return failure(404)
+				}
+				if test == "public reference" || test == "forbidden" {
+					t.Fatal("unexpected follow-up", r.URL.Path)
+				}
+				if test == "unknown branch" && strings.Contains(r.URL.Path, "/branches/") {
+					return failure(404)
+				}
+				if strings.Contains(r.URL.Path, "/git/trees/") {
+					switch test {
+					case "truncated":
+						return githubReply(fmt.Sprintf(`{"sha":%q,"truncated":true,"tree":[]}`, treeSHA)), nil
+					case "missing tree":
+						return githubReply(fmt.Sprintf(`{"sha":%q,"truncated":false}`, treeSHA)), nil
+					}
+				}
+				return transport.RoundTrip(r)
+			})
+			op := resourceOp{ID: f.repo.ID, Tool: "github_read_file", Path: "CONTRIBUTING.md", Reason: "Check guide"}
+			if test == "present" {
+				op.Path = "LICENSE"
+			}
+			if test == "public reference" {
+				x := resource{Kind: "github-reference", Name: "team/web"}
+				if out, err := s.githubOperation(t.Context(), x, op); err == nil || out != "" {
+					t.Fatal(out, err)
+				}
+				return
+			}
+			run := reviewedRepo(t, s, op)
+			if _, err := s.handle(t.Context(), run); err == nil {
+				t.Fatal("ambiguous read succeeded")
+			}
+			c, err := s.conversation(t.Context(), "main", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status := c.latest().ResourceOutcome
+			if !strings.HasPrefix(status, "Read failed") || strings.Contains(status, "check destination") || strings.Contains(status, "untrusted response") || f.writes != 0 || c.CanContinueResult {
+				t.Fatal(status)
+			}
+		})
+	}
+}
+
+func TestDirectFilePRCollisionRequiresReview(t *testing.T) {
+	s, f, grant := trustFixture(t)
+	transport := s.githubTransport
+	s.githubTransport = oauthTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/git/trees/"+treeSHA) {
+			return githubReply(fmt.Sprintf(`{"sha":%q,"truncated":false,"tree":[{"mode":"100644","type":"blob","path":"README.md","sha":%q}]}`, treeSHA, blobSHA)), nil
+		}
+		return transport.RoundTrip(r)
+	})
+	workspaceCall(t, s, grant)
+	c := sendTrust(t, s, f)
+	if f.writes != 0 || c.PendingResource == nil || permissions(t, s).Rules[0].Remaining != 1 {
+		t.Fatal(c.latest(), f)
+	}
+	plan := workspaceCall(t, s, request{Action: "resourceReview", Thread: "main", ResourceEpoch: grant.ResourceEpoch, ID: c.latest().ID}).(resourceReview)
+	if plan.FilePR.New || plan.FilePR.Before != "current-text" {
+		t.Fatal(plan)
 	}
 }
